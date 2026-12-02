@@ -1,3 +1,4 @@
+import type { ReactCodeMirrorRef } from '@uiw/react-codemirror';
 import {
   AlignLeft,
   Braces,
@@ -15,12 +16,13 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode, PointerEvent as ReactPointerEvent, Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { zipWorkspaceCodec } from '../codecs';
 import {
   getChangedPaths,
   getWorkspaceChanges,
+  isProtectedWorkspacePath,
   normalizeWorkspacePath,
   removeWorkspacePath,
   renameWorkspacePath,
@@ -66,6 +68,10 @@ export interface WorkspaceEditorProps {
   codec?: WorkspaceCodec<Blob | ArrayBuffer | Uint8Array, Blob>;
   commands?: WorkspaceCommand[];
   validators?: WorkspaceValidator[];
+  /** Run validators on every change and show issues in the tree and editor. */
+  validateOnChange?: boolean;
+  /** Paths that cannot be deleted, renamed or moved, including the folders that contain them. */
+  protectedPaths?: WorkspacePath[];
   formatter?: WorkspaceFormatter | false;
   formatOnOpen?: boolean;
   formatOnSave?: boolean;
@@ -77,6 +83,22 @@ export interface WorkspaceEditorProps {
   onSave?(snapshot: WorkspaceSnapshot): void | Promise<void>;
   onActivePathChange?(path: WorkspacePath | null): void;
   onError?(error: Error): void;
+  /** Show the toolbar button that replaces the workspace with a ZIP archive. Default true. */
+  allowArchiveImport?: boolean;
+  /** Extra panel rendered to the right of the editor area, e.g. a snippet or capability picker. */
+  aside?: ReactNode;
+  /** Imperative access for hosts, e.g. inserting text at the cursor from `aside`. */
+  handleRef?: Ref<WorkspaceEditorHandle>;
+}
+
+export interface WorkspaceEditorHandle {
+  /**
+   * Replace the selection in the active text file with `text` and focus the editor.
+   * Returns false when no editable text file is open.
+   */
+  insertText(text: string): boolean;
+  /** Open a file in the editor. */
+  openPath(path: WorkspacePath): void;
 }
 
 export type WorkspaceEditorTheme = 'light' | 'dark';
@@ -96,6 +118,8 @@ const parentPath = (path: string) => path.split('/').slice(0, -1).join('/');
 const baseName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? '';
 const remapPath = (path: string, oldPath: string, nextPath: string) =>
   path === oldPath || path.startsWith(`${oldPath}/`) ? `${nextPath}${path.slice(oldPath.length)}` : path;
+
+const EMPTY_PATHS: WorkspacePath[] = [];
 
 const loadUiState = (key?: string): PersistedUiState => {
   if (!key || typeof window === 'undefined') return {};
@@ -123,6 +147,8 @@ export function WorkspaceEditor({
   codec = zipWorkspaceCodec,
   commands = [],
   validators = [],
+  validateOnChange = false,
+  protectedPaths = EMPTY_PATHS,
   formatter = prettierWorkspaceFormatter,
   formatOnOpen = true,
   formatOnSave = false,
@@ -134,6 +160,9 @@ export function WorkspaceEditor({
   onSave,
   onActivePathChange,
   onError,
+  allowArchiveImport = true,
+  aside,
+  handleRef,
 }: WorkspaceEditorProps) {
   const text = useMemo(() => resolveWorkspaceEditorMessages(locale, messages), [locale, messages]);
   const resolvedTitle = title ?? text.workspaceTitle;
@@ -207,6 +236,7 @@ export function WorkspaceEditor({
   const autoFormattedPathsRef = useRef(new Set<WorkspacePath>());
   const latestValueRef = useRef(value);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const codeMirrorRef = useRef<ReactCodeMirrorRef>(null);
   latestValueRef.current = value;
   const activePath = controlledActivePath === undefined ? internalActivePath : controlledActivePath;
   const activeFile = activePath ? value.files[activePath] : undefined;
@@ -318,6 +348,36 @@ export function WorkspaceEditor({
       });
   }, [activeFile, activeFormatter, activePath, formatOnOpen, onChange, onError, readOnly]);
 
+  useEffect(() => {
+    if (!validateOnChange || validators.length === 0) return;
+    const sequence = ++validationSequenceRef.current;
+    const snapshot = value;
+    void Promise.all(validators.map((validator) => validator.validate(snapshot)))
+      .then((results) => {
+        if (sequence === validationSequenceRef.current && latestValueRef.current === snapshot)
+          setIssues(results.flat());
+      })
+      .catch((error: unknown) => {
+        if (sequence !== validationSequenceRef.current) return;
+        const resolved = error instanceof Error ? error : new Error(String(error));
+        setSaveError(resolved.message);
+        onError?.(resolved);
+      });
+  }, [onError, validateOnChange, validators, value]);
+
+  const issuesByPath = useMemo(() => {
+    const grouped: Partial<Record<WorkspacePath, ValidationIssue[]>> = {};
+    for (const issue of issues) {
+      if (!issue.path) continue;
+      const list = grouped[issue.path] ?? [];
+      list.push(issue);
+      grouped[issue.path] = list;
+    }
+    return grouped;
+  }, [issues]);
+  const errorCount = issues.filter((issue) => issue.severity === 'error').length;
+  const activeIssues = activePath ? (issuesByPath[activePath] ?? []) : [];
+
   const reportError = (error: unknown) => {
     const resolved = error instanceof Error ? error : new Error(String(error));
     setSaveError(resolved.message);
@@ -370,6 +430,25 @@ export function WorkspaceEditor({
     if (!activePath || activeFile?.kind !== 'text' || readOnly) return;
     updateSnapshot({ ...value.files, [activePath]: { ...activeFile, content } });
   };
+
+  useImperativeHandle(handleRef, () => ({
+    insertText(snippet) {
+      const view = codeMirrorRef.current?.view;
+      if (!view || readOnly || view.state.readOnly) return false;
+      const { from, to } = view.state.selection.main;
+      view.dispatch({
+        changes: { from, to, insert: snippet },
+        selection: { anchor: from + snippet.length },
+        scrollIntoView: true,
+        userEvent: 'input.paste',
+      });
+      view.focus();
+      return true;
+    },
+    openPath(path) {
+      selectPath(path);
+    },
+  }));
 
   const validate = async (): Promise<ValidationIssue[]> => {
     const results = await Promise.all(validators.map((validator) => validator.validate(value)));
@@ -450,6 +529,18 @@ export function WorkspaceEditor({
       setSaveError(null);
       setSaving(true);
       const snapshot = formatOnSave ? await formatActiveFile() : value;
+      const sequence = ++validationSequenceRef.current;
+      const results = (await Promise.all(validators.map((validator) => validator.validate(snapshot)))).flat();
+      if (sequence === validationSequenceRef.current) setIssues(results);
+      const blocking = results.filter((issue) => issue.severity === 'error').length;
+      if (blocking > 0) {
+        setValidationOpen(true);
+        setSaveError(text.saveBlocked(blocking));
+        return;
+      }
+      if (latestValueRef.current !== snapshot) {
+        throw new Error(text.workspaceChangedDuringSave);
+      }
       await onSave(snapshot);
     } catch (error) {
       reportError(error);
@@ -479,7 +570,14 @@ export function WorkspaceEditor({
     });
   };
 
+  const guardProtected = (path: string) => {
+    if (!isProtectedWorkspacePath(path, protectedPaths)) return false;
+    reportError(new Error(text.protectedPath(path)));
+    return true;
+  };
+
   const relocateEntry = (path: string, nextPath: string) => {
+    if (guardProtected(path)) return;
     try {
       const normalizedNextPath = normalizeWorkspacePath(nextPath);
       if (normalizedNextPath === path) return;
@@ -507,6 +605,7 @@ export function WorkspaceEditor({
   };
 
   const removeEntry = (path: string) => {
+    if (guardProtected(path)) return;
     if (!window.confirm(text.deleteConfirm(baseName(path)))) return;
     updateSnapshot(removeWorkspacePath(value.files, path));
     setOpenPaths((paths) => paths.filter((item) => item !== path && !item.startsWith(`${path}/`)));
@@ -692,7 +791,7 @@ export function WorkspaceEditor({
             >
               <Download size={16} />
             </button>
-            {!readOnly && (
+            {!readOnly && allowArchiveImport && (
               <button
                 type="button"
                 className="workspace-editor__icon-button"
@@ -717,7 +816,7 @@ export function WorkspaceEditor({
               <button
                 type="button"
                 className="workspace-editor__save-button"
-                disabled={saving || formatting || changedPaths.length === 0}
+                disabled={saving || formatting || changedPaths.length === 0 || (validateOnChange && errorCount > 0)}
                 onClick={() => void save()}
               >
                 <Save size={15} />
@@ -773,6 +872,8 @@ export function WorkspaceEditor({
                   changeTypes={changeTypes}
                   activities={mergedActivities}
                   readOnly={readOnly}
+                  issues={issuesByPath}
+                  protectedPaths={protectedPaths}
                   onOpen={selectPath}
                   onCreate={createEntry}
                   onRename={renameEntry}
@@ -821,6 +922,15 @@ export function WorkspaceEditor({
                 />
                 <div className={`workspace-editor__stage${showPreview ? ' has-preview' : ''}`}>
                   <div className="workspace-editor__editor">
+                    {activeIssues.length > 0 && (
+                      <ul className="workspace-editor__file-issues" aria-label={text.fileIssues(activeIssues.length)}>
+                        {activeIssues.map((issue) => (
+                          <li key={`${issue.code ?? ''}-${issue.message}`} className={`is-${issue.severity}`}>
+                            {issue.message}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     {activeFile?.kind === 'binary' ? (
                       <div className="workspace-editor__empty">
                         <strong>{text.binaryFile}</strong>
@@ -828,6 +938,7 @@ export function WorkspaceEditor({
                       </div>
                     ) : (
                       <CodeEditor
+                        ref={codeMirrorRef}
                         path={activePath}
                         file={activeFile?.kind === 'text' ? activeFile : undefined}
                         readOnly={readOnly}
@@ -845,6 +956,7 @@ export function WorkspaceEditor({
                           snapshot={value}
                           activePath={activePath}
                           file={activeFile}
+                          onOpenPath={selectPath}
                           {...(previewRenderer ? { renderer: previewRenderer } : {})}
                         />
                       </div>
@@ -862,6 +974,7 @@ export function WorkspaceEditor({
               />
             )}
           </main>
+          {aside ? <aside className="workspace-editor__aside">{aside}</aside> : null}
         </div>
         <footer className="workspace-editor__statusbar">
           <span className={saveError ? 'is-error' : ''}>

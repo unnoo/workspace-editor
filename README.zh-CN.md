@@ -179,7 +179,12 @@ import { WorkspaceWorkbench } from 'workspace-editor';
 | `fileName` | `string` | `'workspace.zip'` | 导出 ZIP 的文件名 |
 | `codec` | `WorkspaceCodec` | ZIP codec | ZIP 导入导出编解码器 |
 | `commands` | `WorkspaceCommand[]` | `[]` | 宿主自定义命令 |
-| `validators` | `WorkspaceValidator[]` | `[]` | 工作区校验器 |
+| `validators` | `WorkspaceValidator[]` | `[]` | 工作区校验器。保存前先运行，任一问题为 `severity: 'error'` 时取消保存 |
+| `validateOnChange` | `boolean` | `false` | 每次修改都重新校验；问题显示在文件树节点和当前文件顶部，存在错误时禁用保存 |
+| `protectedPaths` | `WorkspacePath[]` | `[]` | 不能删除、重命名或移动的路径，包含它们的文件夹同样受保护 |
+| `allowArchiveImport` | `boolean` | `true` | 是否显示用 ZIP 替换整个工作区的工具栏按钮 |
+| `aside` | `ReactNode` | - | 渲染在编辑区右侧的面板，例如片段选择器 |
+| `handleRef` | `Ref<WorkspaceEditorHandle>` | - | 命令式接口：`insertText(text)` 在当前文本文件光标处插入，`openPath(path)` 打开文件 |
 | `formatter` | `WorkspaceFormatter \| false` | Prettier formatter | 自定义格式化器或禁用格式化 |
 | `formatOnOpen` | `boolean` | `true` | 打开支持格式化的文件时自动格式化 |
 | `formatOnSave` | `boolean` | `false` | 保存前格式化当前文件 |
@@ -200,6 +205,7 @@ import { WorkspaceWorkbench } from 'workspace-editor';
 - `WorkspaceCommand`：接入发布、提交等宿主命令
 - `WorkspacePreviewRenderer`：接入运行时或二进制预览
 - `zipWorkspaceCodec`：独立使用 ZIP 编解码器
+- `createZipWorkspaceCodec({ maxEntries, maxTotalBytes, ignore })`：带上限的 ZIP 编解码器（默认 1000 个条目、解压后 25 MiB）
 
 ```ts
 import { zipWorkspaceCodec } from 'workspace-editor/codecs';
@@ -218,7 +224,7 @@ import 'workspace-editor/style.css';
 
 样式使用 `workspace-editor` 命名空间，不会重置宿主页面的 `body`、按钮或输入框。主题变量只挂在编辑器根节点上，脱离 DOM 的 Portal 菜单会在自身节点上使用同一组变量，因此不会污染宿主的 `:root`。
 
-内置 Markdown 预览是轻量渲染器，不是完整的 CommonMark 实现。如果需要完整 Markdown 语法或代码高亮，请通过 `previewRenderer` 接入。HTML 预览运行在沙箱 iframe 中。
+内置 Markdown 预览是轻量渲染器，不是完整的 CommonMark 实现。YAML frontmatter 显示为字段列表；指向工作区文件的相对链接在编辑器内打开（目标不存在时标出），外部链接在新标签页打开并带 `noopener noreferrer`。如果需要完整 Markdown 语法或代码高亮，请通过 `previewRenderer` 接入。HTML 预览运行在 `sandbox=""` 的 iframe 中，脚本、表单和弹窗均被禁用。
 
 ## 本地开发
 

@@ -16,6 +16,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   buildWorkspaceTree,
+  isProtectedWorkspacePath,
+  type ValidationIssue,
   type WorkspaceChangeType,
   type WorkspaceFileActivity,
   type WorkspaceFiles,
@@ -31,6 +33,8 @@ interface FileTreeProps {
   changeTypes: Partial<Record<WorkspacePath, WorkspaceChangeType>>;
   activities?: Partial<Record<WorkspacePath, WorkspaceFileActivity>>;
   readOnly: boolean;
+  issues?: Partial<Record<WorkspacePath, ValidationIssue[]>>;
+  protectedPaths?: readonly WorkspacePath[];
   onOpen(path: WorkspacePath): void;
   onCreate(parentPath: string, type: 'file' | 'folder'): void;
   onRename(path: string, name: string): void;
@@ -97,6 +101,8 @@ function TreeNode({
   changeTypes,
   activities = {},
   readOnly,
+  issues = {},
+  protectedPaths = [],
   theme,
   renamingPath,
   setRenamingPath,
@@ -114,6 +120,17 @@ function TreeNode({
   const activity = activities[node.path as WorkspacePath];
   const directChange = changeTypes[node.path as WorkspacePath];
   const descendantChange = Object.keys(changeTypes).some((path) => path.startsWith(`${node.path}/`));
+  const ownIssues = issues[node.path as WorkspacePath] ?? [];
+  const descendantIssues = isFolder
+    ? Object.entries(issues).flatMap(([path, list]) => (path.startsWith(`${node.path}/`) ? (list ?? []) : []))
+    : [];
+  const visibleIssues = ownIssues.length ? ownIssues : descendantIssues;
+  const issueSeverity = visibleIssues.some((issue) => issue.severity === 'error')
+    ? 'error'
+    : visibleIssues.length
+      ? 'warning'
+      : undefined;
+  const locked = isProtectedWorkspacePath(node.path, protectedPaths);
 
   useEffect(() => {
     if (!menu) return;
@@ -171,25 +188,29 @@ function TreeNode({
             </button>
           </>
         )}
-        <button
-          type="button"
-          onClick={() => {
-            setMenu(null);
-            setRenamingPath(node.path);
-          }}
-        >
-          <Pencil size={14} /> {text.rename}
-        </button>
-        <button
-          type="button"
-          className="is-danger"
-          onClick={() => {
-            setMenu(null);
-            onRemove(node.path);
-          }}
-        >
-          <Trash2 size={14} /> {text.delete}
-        </button>
+        {!locked && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setMenu(null);
+                setRenamingPath(node.path);
+              }}
+            >
+              <Pencil size={14} /> {text.rename}
+            </button>
+            <button
+              type="button"
+              className="is-danger"
+              onClick={() => {
+                setMenu(null);
+                onRemove(node.path);
+              }}
+            >
+              <Trash2 size={14} /> {text.delete}
+            </button>
+          </>
+        )}
       </div>,
       document.body
     );
@@ -205,11 +226,12 @@ function TreeNode({
           node.path === activePath ? 'is-active' : '',
           directChange || descendantChange ? 'is-changed' : '',
           dropTarget ? 'is-drop-target' : '',
+          issueSeverity ? `has-${issueSeverity}` : '',
         ]
           .filter(Boolean)
           .join(' ')}
         style={{ paddingLeft: 8 + depth * 14 }}
-        draggable={!readOnly && renamingPath !== node.path}
+        draggable={!readOnly && !locked && renamingPath !== node.path}
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('text/workspace-path', node.path);
@@ -232,7 +254,14 @@ function TreeNode({
           openMenu(event.clientX, event.clientY);
         }}
       >
-        <button type="button" className="workspace-editor__tree-main" title={node.path} onClick={activate}>
+        <button
+          type="button"
+          className="workspace-editor__tree-main"
+          title={
+            visibleIssues.length ? `${node.path}\n${visibleIssues.map((issue) => issue.message).join('\n')}` : node.path
+          }
+          onClick={activate}
+        >
           <span className="workspace-editor__tree-chevron">
             {isFolder && (expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
           </span>
@@ -249,6 +278,12 @@ function TreeNode({
           ) : (
             <span className="workspace-editor__tree-name">{node.name}</span>
           )}
+          {issueSeverity && (
+            <span className={`workspace-editor__issue-badge is-${issueSeverity}`}>
+              {visibleIssues.length}
+              <span className="workspace-editor__sr-only">{text.fileIssues(visibleIssues.length)}</span>
+            </span>
+          )}
           {activity?.state === 'loading' || activity?.state === 'saving' ? (
             <LoaderCircle className="workspace-editor__spin" size={13} />
           ) : activity?.state === 'error' ? (
@@ -261,7 +296,7 @@ function TreeNode({
             <span className="workspace-editor__change-dot" title={text.containsChanges} />
           ) : null}
         </button>
-        {!readOnly && (
+        {!readOnly && (isFolder || !locked) && (
           <button
             type="button"
             className="workspace-editor__icon-button workspace-editor__tree-menu-trigger"
@@ -294,6 +329,8 @@ function TreeNode({
                 changeTypes={changeTypes}
                 activities={activities}
                 readOnly={readOnly}
+                issues={issues}
+                protectedPaths={protectedPaths}
                 theme={theme}
                 renamingPath={renamingPath}
                 setRenamingPath={setRenamingPath}

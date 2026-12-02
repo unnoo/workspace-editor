@@ -8,6 +8,8 @@ export interface WorkspacePreviewProps {
   snapshot: WorkspaceSnapshot;
   activePath: WorkspacePath | null;
   file: WorkspaceFile | undefined;
+  /** Open a workspace file referenced by a relative link in the preview. */
+  onOpenPath?(path: WorkspacePath): void;
 }
 
 export type WorkspacePreviewRenderer = ComponentType<WorkspacePreviewProps>;
@@ -17,13 +19,47 @@ const headingTags = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
 const isMarkdownFile = (path: WorkspacePath, file: TextWorkspaceFile) =>
   file.language?.toLowerCase() === 'markdown' || /\.(md|markdown)$/i.test(path);
 
-const normalizeLinkHref = (href: string) => {
-  const trimmed = href.trim();
-  if (/^(https?:|mailto:)/i.test(trimmed) || /^(#|\/(?!\/)|\.{1,2}\/)/.test(trimmed)) return trimmed;
-  return undefined;
+type PreviewLink =
+  | { kind: 'external'; href: string }
+  | { kind: 'anchor'; href: string }
+  | { kind: 'workspace'; path: WorkspacePath };
+
+const resolveWorkspaceLink = (from: WorkspacePath, href: string): WorkspacePath | undefined => {
+  const target = href.split('#')[0]?.split('?')[0] ?? '';
+  if (!target) return undefined;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(target);
+  } catch {
+    return undefined;
+  }
+  const segments = decoded.startsWith('/') ? [] : from.split('/').filter(Boolean).slice(0, -1);
+  for (const segment of decoded.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (segments.length === 0) return undefined;
+      segments.pop();
+    } else segments.push(segment);
+  }
+  return segments.length ? (`/${segments.join('/')}` as WorkspacePath) : undefined;
 };
 
-const renderInlineMarkdown = (value: string, keyPrefix: string): ReactNode[] => {
+const resolvePreviewLink = (from: WorkspacePath, href: string): PreviewLink | undefined => {
+  const trimmed = href.trim();
+  if (/^(https?:|mailto:)/i.test(trimmed)) return { kind: 'external', href: trimmed };
+  if (trimmed.startsWith('#')) return { kind: 'anchor', href: trimmed };
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith('//')) return undefined;
+  const path = resolveWorkspaceLink(from, trimmed);
+  return path ? { kind: 'workspace', path } : undefined;
+};
+
+interface MarkdownContext {
+  path: WorkspacePath;
+  snapshot: WorkspaceSnapshot;
+  onOpenPath?: ((path: WorkspacePath) => void) | undefined;
+}
+
+const renderInlineMarkdown = (value: string, keyPrefix: string, context: MarkdownContext): ReactNode[] => {
   const nodes: ReactNode[] = [];
   const inlinePattern = /(`([^`]+)`)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|(\*\*|__)(.+?)\5|(\*|_)([^*_]+?)\7/g;
   let index = 0;
@@ -36,20 +72,42 @@ const renderInlineMarkdown = (value: string, keyPrefix: string): ReactNode[] => 
     if (match[2] !== undefined) {
       nodes.push(<code key={key}>{match[2]}</code>);
     } else if (match[3] !== undefined && match[4] !== undefined) {
-      const href = normalizeLinkHref(match[4]);
-      nodes.push(
-        href ? (
-          <a key={key} href={href} {...(/^https?:\/\//i.test(href) ? { target: '_blank', rel: 'noreferrer' } : {})}>
-            {renderInlineMarkdown(match[3], key)}
+      const link = resolvePreviewLink(context.path, match[4]);
+      const label = renderInlineMarkdown(match[3], key, context);
+      if (link?.kind === 'external') {
+        nodes.push(
+          <a key={key} href={link.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+            {label}
           </a>
-        ) : (
-          <span key={key}>{renderInlineMarkdown(match[3], key)}</span>
-        )
-      );
+        );
+      } else if (link?.kind === 'anchor') {
+        nodes.push(
+          <a key={key} href={link.href}>
+            {label}
+          </a>
+        );
+      } else if (link?.kind === 'workspace') {
+        const target = link.path;
+        const exists = context.snapshot.files[target] !== undefined;
+        nodes.push(
+          <button
+            key={key}
+            type="button"
+            className={`workspace-editor__preview-link${exists ? '' : ' is-missing'}`}
+            title={target}
+            disabled={!exists || !context.onOpenPath}
+            onClick={() => context.onOpenPath?.(target)}
+          >
+            {label}
+          </button>
+        );
+      } else {
+        nodes.push(<span key={key}>{label}</span>);
+      }
     } else if (match[6] !== undefined) {
-      nodes.push(<strong key={key}>{renderInlineMarkdown(match[6], key)}</strong>);
+      nodes.push(<strong key={key}>{renderInlineMarkdown(match[6], key, context)}</strong>);
     } else if (match[8] !== undefined) {
-      nodes.push(<em key={key}>{renderInlineMarkdown(match[8], key)}</em>);
+      nodes.push(<em key={key}>{renderInlineMarkdown(match[8], key, context)}</em>);
     }
 
     index = match.index + match[0].length;
@@ -71,7 +129,7 @@ const isMarkdownBlockStart = (line: string) => {
   );
 };
 
-const renderMarkdownBlocks = (source: string): ReactNode[] => {
+const renderMarkdownBlocks = (source: string, context: MarkdownContext): ReactNode[] => {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const blocks: ReactNode[] = [];
   let index = 0;
@@ -106,7 +164,9 @@ const renderMarkdownBlocks = (source: string): ReactNode[] => {
     if (heading) {
       const Heading = headingTags[(heading[1]?.length ?? 1) - 1] ?? 'h6';
       blocks.push(
-        <Heading key={`heading-${index}`}>{renderInlineMarkdown(heading[2] ?? '', `heading-${index}`)}</Heading>
+        <Heading key={`heading-${index}`}>
+          {renderInlineMarkdown(heading[2] ?? '', `heading-${index}`, context)}
+        </Heading>
       );
       index += 1;
       continue;
@@ -124,7 +184,9 @@ const renderMarkdownBlocks = (source: string): ReactNode[] => {
         quoteLines.push((lines[index] ?? '').trim().replace(/^>\s?/, ''));
         index += 1;
       }
-      blocks.push(<blockquote key={`quote-${index}`}>{renderMarkdownBlocks(quoteLines.join('\n'))}</blockquote>);
+      blocks.push(
+        <blockquote key={`quote-${index}`}>{renderMarkdownBlocks(quoteLines.join('\n'), context)}</blockquote>
+      );
       continue;
     }
 
@@ -140,7 +202,7 @@ const renderMarkdownBlocks = (source: string): ReactNode[] => {
             : /^[-*+]\s+(.+)$/.exec(lines[index]?.trim() ?? '')
         )?.[1];
         if (item === undefined) break;
-        items.push(<li key={`item-${index}`}>{renderInlineMarkdown(item, `item-${index}`)}</li>);
+        items.push(<li key={`item-${index}`}>{renderInlineMarkdown(item, `item-${index}`, context)}</li>);
         index += 1;
       }
       blocks.push(<List key={`list-${index}`}>{items}</List>);
@@ -154,15 +216,41 @@ const renderMarkdownBlocks = (source: string): ReactNode[] => {
       index += 1;
     }
     blocks.push(
-      <p key={`paragraph-${index}`}>{renderInlineMarkdown(paragraphLines.join(' '), `paragraph-${index}`)}</p>
+      <p key={`paragraph-${index}`}>{renderInlineMarkdown(paragraphLines.join(' '), `paragraph-${index}`, context)}</p>
     );
   }
 
   return blocks;
 };
 
-function MarkdownPreview({ content }: { content: string }) {
-  return <div className="workspace-editor__preview-markdown">{renderMarkdownBlocks(content)}</div>;
+const splitFrontmatter = (content: string): { fields: [string, string][]; body: string } => {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+  if (!match) return { fields: [], body: content };
+  const fields = (match[1] ?? '')
+    .split(/\r?\n/)
+    .map((line) => /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line))
+    .filter((entry): entry is RegExpExecArray => entry !== null)
+    .map((entry): [string, string] => [entry[1] ?? '', (entry[2] ?? '').replace(/^(['"])(.*)\1$/, '$2')]);
+  return { fields, body: content.slice(match[0].length) };
+};
+
+function MarkdownPreview({ content, context }: { content: string; context: MarkdownContext }) {
+  const { fields, body } = splitFrontmatter(content);
+  return (
+    <div className="workspace-editor__preview-markdown">
+      {fields.length > 0 && (
+        <dl className="workspace-editor__preview-frontmatter">
+          {fields.map(([key, value]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {renderMarkdownBlocks(body, context)}
+    </div>
+  );
 }
 
 function BinaryPreview({ file }: { file: Extract<WorkspaceFile, { kind: 'binary' }> }) {
@@ -189,7 +277,7 @@ function BinaryPreview({ file }: { file: Extract<WorkspaceFile, { kind: 'binary'
   );
 }
 
-export const defaultWorkspacePreview: WorkspacePreviewRenderer = ({ activePath, file }) => {
+export const defaultWorkspacePreview: WorkspacePreviewRenderer = ({ snapshot, activePath, file, onOpenPath }) => {
   const text = useWorkspaceEditorI18n();
   if (!activePath || !file || file.kind === 'folder') {
     return (
@@ -202,14 +290,16 @@ export const defaultWorkspacePreview: WorkspacePreviewRenderer = ({ activePath, 
 
   if (file.kind === 'binary') return <BinaryPreview file={file} />;
 
-  if (isMarkdownFile(activePath, file)) return <MarkdownPreview content={file.content} />;
+  if (isMarkdownFile(activePath, file)) {
+    return <MarkdownPreview content={file.content} context={{ path: activePath, snapshot, onOpenPath }} />;
+  }
 
   if (activePath.toLowerCase().endsWith('.html')) {
     return (
       <iframe
         className="workspace-editor__preview-frame"
         title={text.previewFile(activePath)}
-        sandbox="allow-forms allow-modals allow-scripts"
+        sandbox=""
         srcDoc={file.content}
       />
     );
@@ -220,5 +310,12 @@ export const defaultWorkspacePreview: WorkspacePreviewRenderer = ({ activePath, 
 
 export function WorkspacePreview(props: WorkspacePreviewProps & { renderer?: WorkspacePreviewRenderer }) {
   const Renderer = props.renderer ?? defaultWorkspacePreview;
-  return <Renderer snapshot={props.snapshot} activePath={props.activePath} file={props.file} />;
+  return (
+    <Renderer
+      snapshot={props.snapshot}
+      activePath={props.activePath}
+      file={props.file}
+      {...(props.onOpenPath ? { onOpenPath: props.onOpenPath } : {})}
+    />
+  );
 }

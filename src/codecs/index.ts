@@ -4,4 +4,5 @@ export const defineWorkspaceCodec = <TInput, TOutput>(
   codec: WorkspaceCodec<TInput, TOutput>
 ): WorkspaceCodec<TInput, TOutput> => codec;
 
-export { zipWorkspaceCodec } from './zip';
+export type { ZipWorkspaceCodecOptions } from './zip';
+export { createZipWorkspaceCodec, zipWorkspaceCodec } from './zip';

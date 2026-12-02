@@ -179,7 +179,12 @@ Omit `showRevisionSelector` for a normal persistence workflow. Use `WorkspaceEdi
 | `fileName` | `string` | `'workspace.zip'` | Exported ZIP file name |
 | `codec` | `WorkspaceCodec` | ZIP codec | Import and export codec |
 | `commands` | `WorkspaceCommand[]` | `[]` | Host-defined commands |
-| `validators` | `WorkspaceValidator[]` | `[]` | Workspace validators |
+| `validators` | `WorkspaceValidator[]` | `[]` | Workspace validators. Save runs them first and is cancelled when any issue has `severity: 'error'` |
+| `validateOnChange` | `boolean` | `false` | Re-run validators on every change; issues appear on tree nodes and above the active file, and save is disabled while errors exist |
+| `protectedPaths` | `WorkspacePath[]` | `[]` | Paths that cannot be deleted, renamed or moved, including the folders that contain them |
+| `allowArchiveImport` | `boolean` | `true` | Show the toolbar button that replaces the workspace with a ZIP archive |
+| `aside` | `ReactNode` | - | Panel rendered to the right of the editor, for example a snippet picker |
+| `handleRef` | `Ref<WorkspaceEditorHandle>` | - | Imperative access: `insertText(text)` at the cursor of the active text file, `openPath(path)` |
 | `formatter` | `WorkspaceFormatter \| false` | Prettier formatter | Custom formatter or formatting opt-out |
 | `formatOnOpen` | `boolean` | `true` | Format supported files when opened |
 | `formatOnSave` | `boolean` | `false` | Format the active file before saving |
@@ -200,6 +205,7 @@ Omit `showRevisionSelector` for a normal persistence workflow. Use `WorkspaceEdi
 - `WorkspaceCommand`: connect host actions such as publish or submit
 - `WorkspacePreviewRenderer`: connect runtime or binary previews
 - `zipWorkspaceCodec`: use the ZIP codec independently
+- `createZipWorkspaceCodec({ maxEntries, maxTotalBytes, ignore })`: ZIP codec with limits (defaults 1000 entries, 25 MiB uncompressed)
 
 ```ts
 import { zipWorkspaceCodec } from 'workspace-editor/codecs';
@@ -218,7 +224,7 @@ import 'workspace-editor/style.css';
 
 Selectors use the `workspace-editor` namespace and do not reset host `body`, buttons or inputs. Theme variables are scoped to the editor root; the detached Portal menu receives the same variables locally.
 
-The built-in Markdown preview is a lightweight renderer rather than a complete CommonMark implementation. Use `previewRenderer` for full Markdown syntax or syntax highlighting. HTML preview runs in a sandboxed iframe.
+The built-in Markdown preview is a lightweight renderer rather than a complete CommonMark implementation. It shows YAML frontmatter as a field list, opens relative links to workspace files inside the editor (missing targets are marked), and opens external links in a new tab with `noopener noreferrer`. Use `previewRenderer` for full Markdown syntax or syntax highlighting. HTML preview runs in an iframe with `sandbox=""`, so scripts, forms and popups are disabled.
 
 ## Development
 

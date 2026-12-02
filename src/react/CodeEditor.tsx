@@ -1,7 +1,7 @@
 import { foldGutter } from '@codemirror/language';
-import CodeMirror from '@uiw/react-codemirror';
+import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror';
 import { FileQuestion } from 'lucide-react';
-import { useMemo } from 'react';
+import { forwardRef, useMemo } from 'react';
 import type { TextWorkspaceFile, WorkspacePath } from '../core';
 import { useWorkspaceEditorI18n } from './i18n';
 import { languageExtensionForPath } from './languages';
@@ -36,7 +36,10 @@ interface CodeEditorProps {
   theme: 'light' | 'dark';
 }
 
-export function CodeEditor({ path, file, readOnly, onChange, onSave, theme }: CodeEditorProps) {
+export const CodeEditor = forwardRef<ReactCodeMirrorRef, CodeEditorProps>(function CodeEditor(
+  { path, file, readOnly, onChange, onSave, theme },
+  ref
+) {
   const text = useWorkspaceEditorI18n();
   const extensions = useMemo(
     () => (path ? [...languageExtensionForPath(path, file?.language), workspaceFoldGutter] : []),
@@ -54,6 +57,7 @@ export function CodeEditor({ path, file, readOnly, onChange, onSave, theme }: Co
 
   return (
     <CodeMirror
+      ref={ref}
       key={path}
       value={file.content}
       height="100%"
@@ -78,4 +82,4 @@ export function CodeEditor({ path, file, readOnly, onChange, onSave, theme }: Co
       }}
     />
   );
-}
+});

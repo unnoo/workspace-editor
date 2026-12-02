@@ -157,3 +157,8 @@ export const renameWorkspacePath = (files: WorkspaceFiles, oldPath: string, newP
     })
   ) as WorkspaceFiles;
 };
+
+export const isProtectedWorkspacePath = (path: string, protectedPaths: readonly WorkspacePath[]): boolean => {
+  const target = path.endsWith('/') ? path.slice(0, -1) : path;
+  return protectedPaths.some((protectedPath) => protectedPath === target || protectedPath.startsWith(`${target}/`));
+};

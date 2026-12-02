@@ -73,6 +73,10 @@ export interface WorkspaceEditorMessages {
   revision: string;
   latest: string;
   refreshRevisions: string;
+  protectedPath(path: string): string;
+  fileIssues(count: number): string;
+  saveBlocked(count: number): string;
+  workspaceChangedDuringSave: string;
 }
 
 const zhCN: WorkspaceEditorMessages = {
@@ -146,6 +150,10 @@ const zhCN: WorkspaceEditorMessages = {
   revision: '版本',
   latest: '最新版本',
   refreshRevisions: '刷新版本列表',
+  protectedPath: (path) => `${path} 是必需文件，不能删除、重命名或移动`,
+  fileIssues: (count) => `${count} 个问题`,
+  saveBlocked: (count) => `还有 ${count} 个错误，修复后才能保存`,
+  workspaceChangedDuringSave: '校验期间内容有变化，请重新保存',
 };
 
 const enUS: WorkspaceEditorMessages = {
@@ -219,6 +227,10 @@ const enUS: WorkspaceEditorMessages = {
   revision: 'Revision',
   latest: 'Latest',
   refreshRevisions: 'Refresh revisions',
+  protectedPath: (path) => `${path} is required and cannot be deleted, renamed, or moved`,
+  fileIssues: (count) => `${count} issue${count === 1 ? '' : 's'}`,
+  saveBlocked: (count) => `Fix ${count} error${count === 1 ? '' : 's'} before saving`,
+  workspaceChangedDuringSave: 'The workspace changed during validation. Save again.',
 };
 
 const messageSets: Record<WorkspaceEditorLocale, WorkspaceEditorMessages> = {
